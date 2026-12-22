@@ -1,0 +1,2140 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Geographic Dashboard | ArcGIS + D3.js</title>
+
+  <!-- ArcGIS Maps SDK CSS (switched to the dark theme in dark mode, Task 7) -->
+  <link id="esriTheme" rel="stylesheet"
+        href="https://js.arcgis.com/5.2/@arcgis/core/assets/esri/themes/light/main.css">
+
+  <!-- D3.js (loaded directly from CDN) -->
+  <script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+
+  <style>
+    /* =========================================================
+       COLOUR TOKENS (Task 7: dark mode + text contrast >= 4.5:1)
+       ========================================================= */
+    :root {
+      --bg: #f3f6fa;
+      --panel: #ffffff;
+      --border: #dce3eb;
+      --text: #1d2939;
+      --heading: #173b5e;
+      --muted: #4f5b6b;
+      --accent: #06707b;
+      --grid: #e6ebf1;
+      --axis: #8a96a8;
+      --sel: #111827;
+      --marker-outline: #ffffff;
+      --info-bg: #eef4fa;
+      --other: #a0a9b6;
+      --halo: #ffffff;
+      --lens: #06707b;
+      --label: 14px;
+      color-scheme: light;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0e141b;
+        --panel: #161e27;
+        --border: #2a3644;
+        --text: #e6ebf1;
+        --heading: #d3e5f7;
+        --muted: #a9b4c2;
+        --accent: #62cdd8;
+        --grid: #233041;
+        --axis: #6f7f92;
+        --sel: #ffffff;
+        --marker-outline: #1a222c;
+        --info-bg: #1d2834;
+        --other: #6c7889;
+        --halo: #161e27;
+        --lens: #62cdd8;
+        color-scheme: dark;
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-width: 320px;
+      font-family: Arial, Helvetica, sans-serif;
+      color: var(--text);
+      background: var(--bg);
+    }
+
+    .page-header {
+      display: flex;
+      align-items: end;
+      justify-content: space-between;
+      gap: 24px;
+      padding: 22px 28px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .eyebrow {
+      margin: 0 0 6px;
+      color: var(--accent);
+      font-size: 11px;
+      font-weight: bold;
+      letter-spacing: 1.3px;
+    }
+
+    h1 {
+      margin: 0;
+      color: var(--heading);
+      font-size: clamp(22px, 3vw, 30px);
+    }
+
+    .subtitle {
+      margin: 7px 0 0;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+    }
+
+    .control {
+      display: grid;
+      gap: 6px;
+      min-width: 215px;
+      color: var(--text);
+      font-size: 13px;
+      font-weight: bold;
+    }
+
+    select {
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: var(--panel);
+      color: var(--text);
+      font: inherit;
+      font-weight: normal;
+    }
+
+    .status-line {
+      margin: 0;
+      padding: 8px 28px;
+      border-bottom: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+
+    /* =========================================================
+       LAYOUT TIERS (Task 7): wide >= 1100 px, medium, compact < 700 px
+       ========================================================= */
+    /* Wide: two independent columns, so a tall chart never leaves gaps. */
+    .dashboard {
+      display: grid;
+      gap: 18px;
+      padding: 20px;
+      grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+      align-items: start;
+    }
+
+    body[data-tier="wide"] .panel-dot {
+      grid-column: 1 / -1;
+    }
+
+    .col {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      min-width: 0;
+    }
+
+    /* Medium and compact: the columns dissolve into one grid. */
+    body:not([data-tier="wide"]) .col {
+      display: contents;
+    }
+
+    body[data-tier="medium"] .dashboard {
+      align-items: stretch;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-areas:
+        "map map"
+        "bar pie"
+        "scatter dot";
+    }
+
+    body[data-tier="compact"] .dashboard {
+      align-items: stretch;
+      gap: 14px;
+      padding: 14px 16px;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas: "map" "bar" "scatter" "dot";
+    }
+
+    /* Compact tier: the pie is replaced by the (horizontal) bar chart. */
+    body[data-tier="compact"] .panel-pie {
+      display: none;
+    }
+
+    body:not([data-tier="wide"]) .panel-map { grid-area: map; }
+    body:not([data-tier="wide"]) .panel-bar { grid-area: bar; }
+    body:not([data-tier="wide"]) .panel-pie { grid-area: pie; }
+    body:not([data-tier="wide"]) .panel-scatter { grid-area: scatter; }
+    body:not([data-tier="wide"]) .panel-dot { grid-area: dot; }
+
+    .panel {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--panel);
+      box-shadow: 0 2px 8px rgba(16, 24, 40, 0.04);
+    }
+
+    .panel-heading {
+      padding: 16px 18px 8px;
+    }
+
+    .panel-heading h2 {
+      margin: 0;
+      color: var(--heading);
+      font-size: 18px;
+    }
+
+    .panel-heading p {
+      margin: 5px 0 0;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 18px;
+      padding: 0 18px 10px;
+      color: var(--text);
+      font-size: 12px;
+    }
+
+    .toolbar fieldset {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 12px;
+      margin: 0;
+      padding: 0;
+      border: 0;
+    }
+
+    .toolbar legend {
+      float: left;
+      margin-right: 6px;
+      padding: 0;
+      font-weight: bold;
+    }
+
+    .toolbar label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-height: 28px;
+      cursor: pointer;
+    }
+
+    body.touch .toolbar label {
+      min-height: 44px;
+    }
+
+    .toolbar input[type="range"] {
+      width: 90px;
+      accent-color: var(--accent);
+    }
+
+    .toolbar output {
+      min-width: 2.6em;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    kbd {
+      padding: 0 4px;
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      font-size: 11px;
+    }
+
+    /* Map height follows the viewport height. */
+    .map-wrap {
+      position: relative;
+      height: clamp(420px, calc(100vh - 230px), 760px);
+      overflow: hidden;
+    }
+
+    #viewDiv {
+      position: absolute;
+      inset: 0;
+    }
+
+    body[data-tier="medium"] .map-wrap { height: clamp(420px, calc(100vh - 260px), 560px); }
+    body[data-tier="compact"] .map-wrap { height: clamp(320px, 60vh, 440px); }
+
+    /* Fisheye overlay drawn above the ArcGIS view (Task 6). */
+    #lensLayer {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    .lens-frame {
+      fill: var(--lens);
+      fill-opacity: 0.06;
+      stroke: var(--lens);
+      stroke-width: 1.5;
+    }
+
+    .lens-caption {
+      fill: var(--lens);
+      font-size: 11px;
+      font-weight: bold;
+    }
+
+    .leader {
+      stroke: var(--text);
+      stroke-width: 1;
+      stroke-opacity: 0.7;
+    }
+
+    .ghost {
+      fill: var(--text);
+      fill-opacity: 0.8;
+    }
+
+    .lens-label {
+      fill: var(--text);
+      font-size: var(--label);
+      font-weight: bold;
+      paint-order: stroke;
+      stroke: var(--halo);
+      stroke-width: 3.5px;
+      stroke-linejoin: round;
+    }
+
+    .map-legend {
+      position: absolute;
+      left: 10px;
+      bottom: 26px;
+      max-width: min(270px, calc(100% - 20px));
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--panel);
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+      color: var(--text);
+      font-size: 11px;
+    }
+
+    .map-legend h3 {
+      margin: 0 0 4px;
+      font-size: 11px;
+    }
+
+    .map-legend svg {
+      display: block;
+    }
+
+    .map-legend .legend-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 3px 10px;
+      margin-top: 6px;
+    }
+
+    .swatch {
+      display: inline-block;
+      width: 11px;
+      height: 11px;
+      margin-right: 4px;
+      border-radius: 50%;
+      vertical-align: -1px;
+    }
+
+    /* =========================================================
+       D3 CHARTS
+       ========================================================= */
+    .chart {
+      padding: 0 8px;
+    }
+
+    .chart svg {
+      display: block;
+      max-width: 100%;
+      overflow: visible;
+    }
+
+    .chart text {
+      fill: var(--text);
+    }
+
+    .xaxis text,
+    .yaxis text,
+    .value-label,
+    .note {
+      font-size: calc(var(--label) * 0.86);
+    }
+
+    .xaxis path,
+    .xaxis line,
+    .yaxis path,
+    .yaxis line {
+      stroke: var(--axis);
+    }
+
+    .xaxis text,
+    .yaxis text {
+      fill: var(--muted);
+    }
+
+    .grid line {
+      stroke: var(--grid);
+    }
+
+    .grid path {
+      display: none;
+    }
+
+    .axis-label {
+      font-size: var(--label);
+      font-weight: bold;
+    }
+
+    .mark {
+      cursor: pointer;
+      transition: opacity 150ms ease;
+    }
+
+    .mark.selected,
+    .row .dot.selected {
+      stroke: var(--sel);
+      stroke-width: 3px;
+    }
+
+    /* Pre-attentive pop-out: everything except the selection is dimmed. */
+    .chart.has-selection .mark:not(.selected),
+    .chart.has-selection .row:not(.selected) .dot,
+    .chart.has-selection .row:not(.selected) .value-label {
+      opacity: 0.38;
+    }
+
+    .slice {
+      stroke: var(--panel);
+      stroke-width: 1.5px;
+    }
+
+    .slice.contains-selected {
+      stroke: var(--sel);
+      stroke-width: 2.5px;
+      stroke-dasharray: 5 3;
+    }
+
+    .chart.has-selection .slice.contains-selected {
+      opacity: 1;
+    }
+
+    .slice-label {
+      font-size: calc(var(--label) * 0.86);
+      font-weight: bold;
+      pointer-events: none;
+      paint-order: stroke;
+      stroke: rgba(0, 0, 0, 0.35);
+      stroke-width: 2.5px;
+    }
+
+    .chart text.slice-label {
+      fill: #ffffff;
+    }
+
+    .pie-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 8px 18px;
+    }
+
+    .pie-legend {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      font-size: calc(var(--label) * 0.86);
+    }
+
+    .pie-legend li {
+      display: flex;
+      align-items: center;
+      min-height: 24px;
+      cursor: pointer;
+    }
+
+    body.touch .pie-legend li {
+      min-height: 44px;
+    }
+
+    .pie-legend li.selected {
+      font-weight: bold;
+    }
+
+    .pie-legend li .pct {
+      margin-left: auto;
+      padding-left: 12px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .median-line {
+      stroke: var(--muted);
+      stroke-width: 1.2;
+      stroke-dasharray: 5 4;
+    }
+
+    .note {
+      fill: var(--muted) !important;
+    }
+
+    .point-label {
+      font-size: calc(var(--label) * 0.9);
+      font-weight: bold;
+      pointer-events: none;
+      paint-order: stroke;
+      stroke: var(--halo);
+      stroke-width: 3.5px;
+      stroke-linejoin: round;
+    }
+
+    .hit {
+      fill: transparent;
+      cursor: pointer;
+    }
+
+    .guide {
+      stroke: var(--axis);
+      stroke-width: 1;
+      stroke-dasharray: 1 3;
+    }
+
+    .row {
+      cursor: pointer;
+    }
+
+    .row.selected .guide {
+      stroke: var(--sel);
+      stroke-dasharray: none;
+    }
+
+    .selection-info {
+      margin: auto 18px 18px;
+      padding: 10px 12px;
+      border-radius: 7px;
+      background: var(--info-bg);
+      color: var(--text);
+      font-size: 13px;
+    }
+
+    .panel > .selection-info {
+      margin-top: 12px;
+    }
+
+    /* =========================================================
+       REPORT
+       ========================================================= */
+    .report {
+      margin: 0 20px 20px;
+      padding: 4px 22px 18px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--panel);
+      font-size: 14px;
+      line-height: 1.55;
+    }
+
+    .report h2 {
+      color: var(--heading);
+      font-size: 20px;
+    }
+
+    .report summary {
+      padding: 8px 0;
+      color: var(--heading);
+      font-weight: bold;
+      cursor: pointer;
+    }
+
+    .report .table-scroll {
+      overflow-x: auto;
+    }
+
+    .report table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    .report th,
+    .report td {
+      padding: 7px 9px;
+      border: 1px solid var(--border);
+      text-align: left;
+      vertical-align: top;
+    }
+
+    .report th {
+      background: var(--info-bg);
+    }
+
+    .report code {
+      font-size: 12px;
+    }
+
+    footer {
+      padding: 0 22px 20px;
+      color: var(--muted);
+      font-size: 12px;
+      text-align: center;
+    }
+
+    footer a,
+    .report a {
+      color: var(--accent);
+    }
+
+    @media (max-width: 850px) {
+      .page-header {
+        align-items: stretch;
+        flex-direction: column;
+        padding: 18px 16px;
+      }
+
+      .status-line {
+        padding: 8px 16px;
+      }
+
+      .control {
+        min-width: 0;
+        flex: 1 1 220px;
+      }
+
+      .report {
+        margin: 0 16px 16px;
+        padding: 4px 14px 14px;
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <header class="page-header">
+    <div>
+      <p class="eyebrow">GEOGRAPHIC DATA VISUALIZATION</p>
+      <h1 id="pageTitle">Algerian Wilayas Dashboard</h1>
+      <p id="pageSubtitle" class="subtitle">
+        An interactive map and linked charts using ArcGIS Maps SDK and D3.js
+      </p>
+    </div>
+
+    <div class="controls">
+      <label class="control" for="datasetSelect">
+        <span>Dataset</span>
+        <select id="datasetSelect">
+          <option value="algeria">Algeria: 10 wilayas (illustrative values)</option>
+          <option value="india">India: 27 states (Kaggle, CMIE 2020, real)</option>
+        </select>
+      </label>
+
+      <label class="control" for="metricSelect">
+        <span>Choose an indicator</span>
+        <select id="metricSelect">
+          <option id="countOption" value="population">Population (millions)</option>
+          <option value="unemployment">Unemployment (%)</option>
+        </select>
+      </label>
+    </div>
+  </header>
+
+  <!-- Task 7: what the page measured about the screen and how it adapted -->
+  <p id="screenStatus" class="status-line" aria-live="polite"></p>
+
+  <main class="dashboard">
+    <div class="col col-main">
+      <section class="panel panel-map">
+        <div class="panel-heading">
+          <h2>Interactive map</h2>
+          <p>
+            Circle area = <span class="count-word">population</span>.
+            Click a marker to select a <span class="unit-word">wilaya</span>.
+            The fisheye lens follows the pointer: hold <kbd>Shift</kbd> to freeze it and click a magnified marker,
+            <kbd>F</kbd> toggles it, <kbd>Esc</kbd> clears the selection.
+          </p>
+        </div>
+
+        <div class="toolbar">
+          <fieldset>
+            <legend>Colour by:</legend>
+            <label><input type="radio" name="colorMode" value="category" checked> <span class="unit-word">wilaya</span></label>
+            <label><input type="radio" name="colorMode" value="rate"> unemployment</label>
+          </fieldset>
+
+          <fieldset>
+            <legend>Fisheye:</legend>
+            <label><input id="lensToggle" type="checkbox"> on</label>
+            <label>d <input id="lensD" type="range" min="0" max="6" step="0.5" value="3"> <output id="lensDOut">3</output></label>
+            <label>w <input id="lensW" type="range" min="120" max="600" step="10" value="300"> <output id="lensWOut">300</output></label>
+            <label>h <input id="lensH" type="range" min="80" max="400" step="10" value="200"> <output id="lensHOut">200</output></label>
+          </fieldset>
+        </div>
+
+        <div class="map-wrap">
+          <div id="viewDiv"></div>
+          <svg id="lensLayer" aria-hidden="true"></svg>
+          <div id="mapLegend" class="map-legend"></div>
+        </div>
+        <p class="selection-info"></p>
+      </section>
+
+      <section class="panel panel-scatter">
+        <div class="panel-heading">
+          <h2 id="scatterTitle">Population vs unemployment</h2>
+          <p>One point per <span class="unit-word">wilaya</span>. Dashed lines are the medians and split the units into four quadrants (top right = large and high unemployment). Only the selection and the extremes are labelled.</p>
+        </div>
+        <div id="scatterChart" class="chart"></div>
+        <p class="selection-info"></p>
+      </section>
+    </div>
+
+    <div class="col col-side">
+      <section class="panel panel-bar">
+        <div class="panel-heading">
+          <h2 id="barTitle">Population by wilaya</h2>
+          <p>Bar length from zero. Click a bar to select and move the map to the <span class="unit-word">wilaya</span>.</p>
+        </div>
+        <div id="barChart" class="chart"></div>
+        <p class="selection-info"></p>
+      </section>
+
+      <section class="panel panel-pie">
+        <div class="panel-heading">
+          <h2 id="pieTitle">Share of total population</h2>
+          <p>At most 7 slices: the smallest units are grouped as “Other”. Click a slice or a legend row.</p>
+        </div>
+        <div class="pie-wrap">
+          <div id="pieChart" class="chart"></div>
+          <ul id="pieLegend" class="pie-legend"></ul>
+        </div>
+        <p class="selection-info"></p>
+      </section>
+    </div>
+
+    <section class="panel panel-dot">
+      <div class="panel-heading">
+        <h2 id="dotTitle">Ranking by population</h2>
+        <p>Cleveland dot plot sorted by the indicator chosen above.</p>
+      </div>
+      <div id="dotChart" class="chart"></div>
+      <p class="selection-info"></p>
+    </section>
+  </main>
+
+  <!-- =========================================================
+       REPORT: answers to the questions of Tasks 6, 9 and 10
+       ========================================================= -->
+  <section class="report" id="report">
+    <h2>Report</h2>
+
+    <details open>
+      <summary>Data sources (Tasks 1 and 10)</summary>
+      <ul>
+        <li>
+          <strong>Algeria (Tasks 1 to 9).</strong> The 8 starter wilayas plus two added in Task 1:
+          <em>Batna</em> (6.1741 E, 35.5559 N) and <em>Tizi Ouzou</em> (4.0497 E, 36.7169 N), at their city centres.
+          Population and unemployment are <strong>illustrative teaching values, not official statistics</strong>.
+          Tizi Ouzou also puts a third marker in the dense Algiers–Béjaïa area, which gives the fisheye lens something to separate.
+        </li>
+        <li>
+          <strong>India (Task 10, real data).</strong> Gokul Raj Kuppan, <em>Unemployment in India</em>, Kaggle
+          (<a href="https://www.kaggle.com/datasets/gokulrajkmv/unemployment-in-india">kaggle.com/datasets/gokulrajkmv/unemployment-in-india</a>),
+          file <code>Unemployment_Rate_upto_11_2020.csv</code>, version 5. Original source: CMIE, Centre for Monitoring Indian Economy
+          (<a href="https://unemploymentinindia.cmie.com/">unemploymentinindia.cmie.com</a>). Licence on Kaggle: “Other (specified in description)”, which points to CMIE.
+          Year: <strong>2020</strong> (monthly values from January to October).
+          It has 27 states, one row each: the mean of the monthly <em>Estimated Unemployment Rate (%)</em> and of the
+          <em>Estimated Employed</em> count, in millions. The employed count stands in for population, as the TP suggests.
+          A test page, <a href="data-check.html"><code>data-check.html</code></a>, loads the CSV with <code>d3.csv</code>,
+          checks it, aggregates it with <code>d3.rollup</code> and prints the array pasted into this file.
+        </li>
+      </ul>
+    </details>
+
+    <details>
+      <summary>Task 6: what the fisheye lens distorts, and why the leader lines make it acceptable</summary>
+      <p>
+        The lens is a Cartesian (rectangular) fisheye from Sarkar and Brown (1992). It applies
+        <code>g(t) = (d+1)t / (d|t|+1)</code> separately to x and to y. The derivative of <code>g</code> is
+        <code>d+1</code> at the focus and <code>1/(d+1)</code> at the border, so the local scale changes across the lens:
+      </p>
+      <ul>
+        <li><strong>Distance is lost.</strong> One screen pixel stands for fewer kilometres near the pointer and more near the frame.
+          Two markers near the focus are pushed apart and two near the border are squeezed together, so measured gaps no longer match ground distance.</li>
+        <li><strong>Area is lost.</strong> The local area factor is <code>g′(tx)·g′(ty)</code>. It ranges from (d+1)² at the centre
+          (16× for d = 3) down to 1/(d+1)² at the edges.</li>
+        <li><strong>Direction is lost</strong>, except along the two axes through the focus. x and y are stretched by different factors,
+          and the frame is not square, so the angle between two markers changes. A wilaya can appear more to the east, or more to the north, than it really is.</li>
+        <li><strong>What is kept:</strong> <code>g</code> is monotonic, so markers keep their order along x and along y and never cross each other.
+          <code>g(±1) = ±1</code>, so the displacement is zero on the frame and the focus joins the context without a gap. Everything outside the frame is undistorted.</li>
+      </ul>
+      <p>
+        Only the marker layer is distorted. The basemap stays true, so inside the lens the markers and the map disagree.
+        Each displaced marker therefore has a thin leader line to a small dot at its true position. The distortion is shown
+        on screen rather than hidden: the reader can always see both the magnified position, which is easier to read and click,
+        and the real one. That keeps Tufte's lie factor in check. The lens is also temporary. It follows the pointer, can be turned
+        off with <kbd>F</kbd>, and never changes the stored longitude and latitude, so selection, zoom and the linked charts all work from the true data.
+        One usability problem came up in testing: because the lens follows the pointer, a magnified marker moves again as soon as you move towards it.
+        Holding <kbd>Shift</kbd> freezes the lens so the magnified marker can be clicked. A marker can also be clicked at its true position, since the focus point itself is not displaced.
+      </p>
+    </details>
+
+    <details>
+      <summary>Task 9: justification table, and why a bar chart starts at zero but a scatter plot does not</summary>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr><th>Chart</th><th>Data attributes</th><th>Visual variables</th><th>Perceptual task</th><th>Why it suits the data</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Map, proportional circles</td>
+              <td>longitude, latitude (spatial); population (quantitative count, extensive); unemployment (rate, intensive) or wilaya (nominal)</td>
+              <td>planar position; circle <em>area</em> on a sqrt scale; hue (identity) <em>or</em> sequential colour (rate), switched by the “Colour by” toggle; outline for the selection</td>
+              <td>locate a unit, see spatial patterns, compare sizes roughly</td>
+              <td>The data is spatial, so position on the map is the natural channel. A count goes on symbol area rather than a choropleth, because counts grow with unit size. The sqrt scale makes area proportional to value; Stevens (1957) shows area is underestimated, so area is only used for rough comparison. A rate is intensive, so it can be shown as sequential colour.</td>
+            </tr>
+            <tr>
+              <td>Bar chart</td>
+              <td>wilaya (nominal key); selected indicator (ratio)</td>
+              <td>position on a common aligned scale plus length from zero; hue only to identify the unit</td>
+              <td>look up and compare exact values</td>
+              <td>Position and length rank highest in Cleveland and McGill (1984). The nominal key goes on a categorical axis. The bars turn horizontal when names would not fit (compact tier, or more than 12 units).</td>
+            </tr>
+            <tr>
+              <td>Pie (at most 7 slices)</td>
+              <td>wilaya; population (additive count)</td>
+              <td>angle / sector area; hue</td>
+              <td>part-to-whole, rough share</td>
+              <td>A pie only works for a quantity that adds up to a meaningful whole. That is true of population but never of unemployment rates, which cannot be summed. Angle ranks low in Cleveland and McGill, so the pie is limited to 7 slices plus “Other” and the dot plot handles precise reading.</td>
+            </tr>
+            <tr>
+              <td>Scatter plot (required)</td>
+              <td>population (ratio; log scale when max/min &gt; 10); unemployment (ratio)</td>
+              <td>position on two common scales; hue (identity); dashed median lines</td>
+              <td>correlation, clusters, outliers, quadrant classification</td>
+              <td>Two quantitative attributes call for 2-D position, the most accurate channel (Mackinlay 1986). Medians resist outliers. Only the selected point and the extremes are labelled, which keeps clutter and data-ink low (Tufte).</td>
+            </tr>
+            <tr>
+              <td>Cleveland dot plot, sorted (required with the pie)</td>
+              <td>wilaya; selected indicator</td>
+              <td>position along a common scale; vertical order (rank)</td>
+              <td>rank and compare</td>
+              <td>Position is read more accurately than the pie's angles. Sorting supports ranking directly. A dot uses less ink than a bar, and the plot does not need a zero baseline.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        <strong>Zero baseline.</strong> A bar encodes a value by its <em>length</em>, and readers compare bars by their length ratio
+        (a bar twice as long reads as twice as much). If the axis starts above zero, the length ratio no longer equals the value ratio.
+        For example, 10.5 % vs 14 % drawn from a baseline of 10 looks like a 1:8 ratio, not 1:1.33, so the
+        lie factor (size of the effect in the graphic divided by size of the effect in the data, Tufte 1983) is far above 1.
+        A scatter plot (and a dot plot) encodes values by <em>position</em> only. There is no length from a baseline, so the reader judges
+        positions and differences along the scale and no ratio is implied. The axes can then fit the data range to use the space and
+        show structure; forcing zero would squeeze the points into a corner. A log axis has no zero at all.
+      </p>
+    </details>
+
+    <details>
+      <summary>Task 10: does the real data change the colour, scale or chart choices?</summary>
+      <p>
+        Checking the Kaggle file with <code>d3.csv</code> (<a href="data-check.html">data-check.html</a>) turned up several
+        problems before any design question came up:
+      </p>
+      <ul>
+        <li>The headers have leading spaces (<code>" Estimated Unemployment Rate (%)"</code>).</li>
+        <li>The column <code>Region</code> appears twice (state, then zone). <code>d3.csv</code> builds objects keyed by header, so the second column overwrites the first. The test page therefore uses <code>d3.csvParseRows</code>.</li>
+        <li>The <code>longitude</code> and <code>latitude</code> columns are swapped (Andhra Pradesh shows “longitude 15.9”), so I swapped them back.</li>
+        <li>The Kaggle description calls <em>Estimated Employed</em> a percentage, but it is a count of people.</li>
+        <li>Some months are missing (Sikkim has 8, Jammu &amp; Kashmir has 9), so each state's mean covers the months it has.</li>
+      </ul>
+      <p>Then the design changes, each tied to a principle from section 5:</p>
+      <ul>
+        <li><strong>Colour: 27 units is more than the 8 to 10 hues that can be told apart</strong> (Healey and Enns; Treisman and Gelade).
+          Hue now encodes the 5 CMIE zones instead of individual states. Identity comes from direct labels (lens, scatter extremes, bar and dot axes) and from the linked
+          selection, which adds an outline and dims the other marks, so it never relies on hue alone. A state keeps the same colour in every view (Task 2). The
+          “Colour by: unemployment” option switches to one sequential scale (Bertin: value for an ordered attribute).
+          I checked the palette by simulating colour-vision deficiencies (Machado et al. 2009 matrices, CIELAB ΔE).
+          The full Tableau 10 has near-identical pairs under deuteranopia (red/green, ΔE ≈ 1) and protanopia (pink/grey).
+          For the 10 Algerian wilayas, those pairs go to units far apart on the map (Constantine/Tlemcen, Ghardaïa/Tizi Ouzou), and every view also has labels.
+          For the 5 zones I kept the subset blue, orange, green, pink and brown, which stays above ΔE 14 under all three simulations.
+          You can confirm this in Chrome DevTools → Rendering → “Emulate vision deficiencies”.</li>
+        <li><strong>Scale: employed counts run from 0.23 M (Sikkim) to 55.5 M (Uttar Pradesh), a factor of about 240.</strong>
+          The scatter plot switches to a log x-axis automatically (rule: max/min &gt; 10). Otherwise 20 states would be crushed against the axis. Position on a common
+          scale stays the channel (Cleveland and McGill). On the map, area stays proportional (sqrt scale, Stevens), but the
+          minimum radius from Task 7 keeps the smallest states visible and clickable (Ware: visual angle). The legend shows the real reference sizes.</li>
+        <li><strong>Charts: 27 slices cannot be read.</strong> Angle ranks low (Cleveland and McGill; Mackinlay's effectiveness), so the pie keeps the top 6 states and groups the
+          rest as “Other”. Precise comparison and ranking move to the sorted dot plot. With 27 long names the bar chart turns horizontal so labels stay
+          horizontal and readable, and its height grows with the number of rows (at least 44 px per row on touch screens).</li>
+        <li><strong>Outliers</strong> (Haryana 27.5 %, Tripura 25.1 %, Uttar Pradesh for the count) are why the scatter quadrants use medians rather than
+          means. The scatter labels the extremes (details on demand, Shneiderman).</li>
+        <li><strong>Rate vs count</strong> (Munzner's what/why/how): unemployment is an intensive rate, so sequential colour is valid. The employed count is extensive, so it
+          stays on area and never goes on a pie with unemployment.</li>
+        <li><strong>Zoom.</strong> India's extent is much larger, but the zoom limits (Task 8) are computed from the data extent, so no code changed.
+          The dense north of India makes the fisheye lens (Task 6) useful again.</li>
+      </ul>
+      <p>
+        The Algerian dataset is kept so Tasks 1 to 9 can still be checked. I found no open per-wilaya unemployment series, so those values stay illustrative
+        and are labelled that way. The dataset selector at the top switches between the two.
+      </p>
+    </details>
+  </section>
+
+  <footer id="footer">
+    <span id="footerSource"></span>
+    Basemap © Esri and its data providers. Built with ArcGIS Maps SDK for JavaScript 5.2 and D3.js 7.9.
+    <a href="https://github.com/BenarmasNADIR/tp-arcgis-d3">Source code on GitHub</a>.
+  </footer>
+
+  <!-- Application JavaScript -->
+  <script type="module">
+    // =========================================================
+    // 1. IMPORT ARCGIS MODULES DIRECTLY FROM THE ARCGIS CDN
+    // =========================================================
+
+    import EsriMap from "https://js.arcgis.com/5.2/@arcgis/core/Map.js";
+    import MapView from "https://js.arcgis.com/5.2/@arcgis/core/views/MapView.js";
+    import GraphicsLayer from "https://js.arcgis.com/5.2/@arcgis/core/layers/GraphicsLayer.js";
+    import Graphic from "https://js.arcgis.com/5.2/@arcgis/core/Graphic.js";
+    import Point from "https://js.arcgis.com/5.2/@arcgis/core/geometry/Point.js";
+    import Extent from "https://js.arcgis.com/5.2/@arcgis/core/geometry/Extent.js";
+    import SimpleMarkerSymbol from "https://js.arcgis.com/5.2/@arcgis/core/symbols/SimpleMarkerSymbol.js";
+    import * as webMercatorUtils from "https://js.arcgis.com/5.2/@arcgis/core/geometry/support/webMercatorUtils.js";
+    import * as reactiveUtils from "https://js.arcgis.com/5.2/@arcgis/core/core/reactiveUtils.js";
+
+    // D3.js was loaded above as a normal CDN script.
+    const d3 = window.d3;
+
+    // =========================================================
+    // 2. DATA
+    // =========================================================
+
+    const DATASETS = {
+      // Tasks 1-9. The values are illustrative teaching data, not
+      // official Algerian demographic or employment statistics.
+      algeria: {
+        key: "wilaya",
+        unit: "wilaya",
+        units: "wilayas",
+        title: "Algerian Wilayas Dashboard",
+        subtitle: "Illustrative teaching values (not official statistics) · interactive map and linked D3 charts",
+        countField: "population",
+        countName: "population",
+        countLabel: "Population (millions)",
+        countShort: "pop.",
+        // Rough bounding box of Algeria, used to restrict panning (Task 8 bonus).
+        bounds: { xmin: -8.7, ymin: 18.9, xmax: 12.0, ymax: 37.2 },
+        source: "Algeria: illustrative values for teaching; coordinates are approximate city centres.",
+        records: [
+          { wilaya: "Algiers",     longitude:  3.0588, latitude: 36.7538, population: 3.00, unemployment: 11.0 },
+          { wilaya: "Oran",        longitude: -0.6417, latitude: 35.6971, population: 1.60, unemployment: 12.5 },
+          { wilaya: "Constantine", longitude:  6.6147, latitude: 36.3650, population: 0.95, unemployment: 13.0 },
+          { wilaya: "Annaba",      longitude:  7.7667, latitude: 36.9000, population: 0.65, unemployment: 10.5 },
+          { wilaya: "Tlemcen",     longitude: -1.3167, latitude: 34.8828, population: 0.75, unemployment: 14.0 },
+          { wilaya: "Bejaia",      longitude:  5.0667, latitude: 36.7500, population: 0.90, unemployment:  9.5 },
+          { wilaya: "Setif",       longitude:  5.4000, latitude: 36.1900, population: 1.00, unemployment: 12.0 },
+          { wilaya: "Ghardaia",    longitude:  3.6736, latitude: 32.4902, population: 0.45, unemployment:  8.5 },
+          // Task 1: new wilayas (city-centre coordinates, illustrative values).
+          { wilaya: "Batna",       longitude:  6.1741, latitude: 35.5559, population: 1.20, unemployment: 12.8 },
+          { wilaya: "Tizi Ouzou",  longitude:  4.0497, latitude: 36.7169, population: 1.15, unemployment: 13.5 }
+        ]
+      },
+
+      // Task 10. Real data: Kaggle "Unemployment in India" (gokulrajkmv),
+      // file Unemployment_Rate_upto_11_2020.csv, source CMIE, Jan-Oct 2020.
+      // One row per state = mean of the monthly values (see data-check.html).
+      // "employed" (millions) is used in place of population; the CSV's
+      // swapped longitude/latitude columns were corrected.
+      india: {
+        key: "state",
+        unit: "state",
+        units: "states",
+        title: "Indian States Dashboard",
+        subtitle: "Real data: CMIE via Kaggle, mean of Jan–Oct 2020 · interactive map and linked D3 charts",
+        countField: "employed",
+        countName: "employed persons",
+        countLabel: "Employed persons (millions)",
+        countShort: "employed",
+        groupField: "region",
+        bounds: { xmin: 68.1, ymin: 6.7, xmax: 97.4, ymax: 35.7 },
+        source: "India: CMIE estimates via Kaggle (gokulrajkmv/unemployment-in-india), mean of Jan–Oct 2020.",
+        records: [
+          { state: "Andhra Pradesh",   longitude: 79.7400, latitude: 15.9129, employed: 15.43, unemployment:  8.7, region: "South" },
+          { state: "Assam",            longitude: 92.9376, latitude: 26.2006, employed: 10.81, unemployment:  4.9, region: "Northeast" },
+          { state: "Bihar",            longitude: 85.3131, latitude: 25.0961, employed: 23.61, unemployment: 19.5, region: "East" },
+          { state: "Chhattisgarh",     longitude: 81.8661, latitude: 21.2787, employed:  8.42, unemployment:  7.8, region: "West" },
+          { state: "Delhi",            longitude: 77.1025, latitude: 28.7041, employed:  4.63, unemployment: 18.4, region: "North" },
+          { state: "Goa",              longitude: 74.1240, latitude: 15.2993, employed:  0.44, unemployment: 12.2, region: "West" },
+          { state: "Gujarat",          longitude: 71.1924, latitude: 22.2587, employed: 22.73, unemployment:  6.4, region: "West" },
+          { state: "Haryana",          longitude: 76.0856, latitude: 29.0588, employed:  6.84, unemployment: 27.5, region: "North" },
+          { state: "Himachal Pradesh", longitude: 77.1734, latitude: 31.1048, employed:  2.03, unemployment: 16.1, region: "North" },
+          { state: "Jammu & Kashmir",  longitude: 76.5762, latitude: 33.7782, employed:  3.31, unemployment: 16.5, region: "North" },
+          { state: "Jharkhand",        longitude: 85.2799, latitude: 23.6102, employed:  8.77, unemployment: 19.5, region: "East" },
+          { state: "Karnataka",        longitude: 75.7139, latitude: 15.3173, employed: 21.62, unemployment:  7.7, region: "South" },
+          { state: "Kerala",           longitude: 76.2711, latitude: 10.8505, employed:  8.60, unemployment:  9.4, region: "South" },
+          { state: "Madhya Pradesh",   longitude: 78.6569, latitude: 22.9734, employed: 22.32, unemployment:  6.9, region: "West" },
+          { state: "Maharashtra",      longitude: 75.7139, latitude: 19.7515, employed: 39.20, unemployment:  8.0, region: "West" },
+          { state: "Meghalaya",        longitude: 91.3662, latitude: 25.4670, employed:  1.35, unemployment:  3.9, region: "Northeast" },
+          { state: "Odisha",           longitude: 85.0985, latitude: 20.9517, employed: 12.73, unemployment:  6.5, region: "East" },
+          { state: "Puducherry",       longitude: 79.8083, latitude: 11.9416, employed:  0.37, unemployment: 17.9, region: "South" },
+          { state: "Punjab",           longitude: 75.3412, latitude: 31.1471, employed:  8.78, unemployment: 12.0, region: "North" },
+          { state: "Rajasthan",        longitude: 74.2179, latitude: 27.0238, employed: 19.73, unemployment: 15.9, region: "North" },
+          { state: "Sikkim",           longitude: 88.5122, latitude: 27.5330, employed:  0.23, unemployment:  9.8, region: "Northeast" },
+          { state: "Tamil Nadu",       longitude: 78.6569, latitude: 11.1271, employed: 21.99, unemployment: 12.2, region: "South" },
+          { state: "Telangana",        longitude: 79.0193, latitude: 18.1124, employed: 16.24, unemployment:  6.8, region: "South" },
+          { state: "Tripura",          longitude: 91.9882, latitude: 23.9408, employed:  1.40, unemployment: 25.1, region: "Northeast" },
+          { state: "Uttar Pradesh",    longitude: 80.9462, latitude: 26.8467, employed: 55.52, unemployment:  9.7, region: "North" },
+          { state: "Uttarakhand",      longitude: 79.0193, latitude: 30.0668, employed:  2.74, unemployment: 11.2, region: "North" },
+          { state: "West Bengal",      longitude: 87.8550, latitude: 22.9868, employed: 33.31, unemployment: 10.2, region: "East" }
+        ]
+      }
+    };
+
+    // =========================================================
+    // 3. GLOBAL VARIABLES AND HTML ELEMENTS
+    // =========================================================
+
+    let cfg = null;               // active dataset description
+    let data = [];                // normalized records: { name, longitude, latitude, population, unemployment, group }
+    let byName = new Map();
+    let selectedWilaya = null;
+    let currentMetric = "population";
+    let colorMode = "category";   // "category" | "rate" (Task 9 map toggle)
+
+    const $ = id => document.getElementById(id);
+    const metricSelect = $("metricSelect");
+    const datasetSelect = $("datasetSelect");
+
+    const OTHER = "Other";
+
+    function cssVar(name) {
+      return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    }
+
+    function debounce(fn, ms) {
+      let timer;
+      return (...args) => {
+        clearTimeout(timer);
+        timer = setTimeout(() => fn(...args), ms);
+      };
+    }
+
+    // Returns the unique child <tag class="cls"> of parent, creating it if needed.
+    function layer(parent, tag, cls) {
+      const selector = `:scope > ${tag}.${cls.trim().split(/\s+/).join(".")}`;
+      return parent.selectAll(selector).data([null]).join(tag).attr("class", cls);
+    }
+
+    const measureCtx = document.createElement("canvas").getContext("2d");
+    function textWidth(text, px) {
+      measureCtx.font = `${px}px Arial, Helvetica, sans-serif`;
+      return measureCtx.measureText(text).width;
+    }
+
+    function fmtCount(v) {
+      return `${v.toFixed(2)} M`;
+    }
+
+    function fmtRate(v) {
+      return `${v.toFixed(1)} %`;
+    }
+
+    function metricLabel() {
+      return currentMetric === "population" ? cfg.countLabel : "Unemployment (%)";
+    }
+
+    function fmtMetric(v) {
+      return currentMetric === "population" ? fmtCount(v) : fmtRate(v);
+    }
+
+    function tooltip(d) {
+      return `${d.name}\n${cfg.countLabel}: ${d.population.toFixed(2)}\nUnemployment: ${fmtRate(d.unemployment)}`
+        + (d.group ? `\nZone: ${d.group}` : "");
+    }
+
+    // =========================================================
+    // 4. SCREEN AND VISUAL PERCEPTION (Task 7)
+    // =========================================================
+
+    const CSS_PX_MM = 25.4 / 96;                     // 1 CSS pixel = 0.2646 mm
+
+    function degToPx(deg, distanceCm = 60) {         // visual angle -> CSS pixels
+      const mm = 2 * distanceCm * 10 * Math.tan(deg * Math.PI / 360);
+      return mm / CSS_PX_MM;
+    }
+
+    const media = {
+      touch: matchMedia("(pointer: coarse)"),
+      reduced: matchMedia("(prefers-reduced-motion: reduce)"),
+      dark: matchMedia("(prefers-color-scheme: dark)")
+    };
+
+    const screen = {};
+
+    function measureScreen() {
+      screen.w = window.innerWidth;
+      screen.h = window.innerHeight;
+      screen.dpr = window.devicePixelRatio;
+      screen.touch = media.touch.matches;
+      screen.reduced = media.reduced.matches;
+      screen.dark = media.dark.matches;
+      screen.tier = screen.w < 700 ? "compact" : screen.w < 1100 ? "medium" : "wide";
+
+      const D = screen.touch ? 35 : 60;              // viewing distance in cm
+      screen.D = D;
+      // Label height 0.35 deg (~14 px at 60 cm); never below 12 px for legibility.
+      screen.labelPx = Math.max(12, Math.round(degToPx(0.35, D)));
+      screen.tickPx = Math.max(12, Math.round(screen.labelPx * 0.86));
+      // Marker diameter between 0.3 deg and 1.2 deg -> radii.
+      screen.rMin = degToPx(0.3, D) / 2;
+      screen.rMax = degToPx(1.2, D) / 2;
+      // Minimum interactive target: 44 x 44 CSS px on touch screens.
+      screen.target = screen.touch ? 44 : 24;
+      // Reduced motion: every transition lasts 0 ms.
+      screen.duration = screen.reduced ? 0 : 450;
+
+      document.body.dataset.tier = screen.tier;
+      document.body.classList.toggle("touch", screen.touch);
+      document.documentElement.style.setProperty("--label", `${screen.labelPx}px`);
+
+      $("screenStatus").textContent =
+        `Screen ${screen.w}×${screen.h} CSS px · DPR ${+screen.dpr.toFixed(2)} · ` +
+        `pointer ${screen.touch ? "coarse (touch)" : "fine (mouse)"} · ` +
+        `${screen.dark ? "dark" : "light"} scheme · motion ${screen.reduced ? "reduced (0 ms)" : "normal"} · ` +
+        `layout “${screen.tier}” → viewing distance ${D} cm: labels ${screen.labelPx} px (0.35°), ` +
+        `marker radius ${screen.rMin.toFixed(1)}–${screen.rMax.toFixed(1)} px (0.3°–1.2°), ` +
+        `targets ≥ ${screen.target} px`;
+    }
+
+    // =========================================================
+    // 5. COLOURS (Tasks 2, 7 and 9)
+    // =========================================================
+
+    let categoryScale, categoryOf, rateScale;
+
+    function buildColors() {
+      // Tableau 10; brightened in dark mode so the hues stay visible on a dark background.
+      const palette = screen.dark
+        ? d3.schemeTableau10.map(c => d3.color(c).brighter(0.45).formatHex())
+        : d3.schemeTableau10;
+
+      // At most ~10 hues can be told apart (Healey and Enns). With more
+      // units, hue encodes the group (zone) and names are given by labels.
+      const useGroups = data.length > 10 && cfg.groupField;
+      categoryOf = useGroups ? (d => d.group) : (d => d.name);
+
+      // For the zones, keep the 5 Tableau hues that stay most distinct under
+      // simulated protanopia, deuteranopia and tritanopia (min ΔE ≈ 14).
+      categoryScale = d3.scaleOrdinal()
+        .domain(useGroups ? [...new Set(data.map(d => d.group))].sort() : data.map(d => d.name))
+        .range(useGroups ? [0, 1, 4, 7, 8].map(i => palette[i]) : palette);
+
+      // Sequential colour for the rate (skip the palest yellows on a light basemap).
+      const lo = screen.dark ? 0.05 : 0.2;
+      rateScale = d3.scaleSequential(t => d3.interpolateYlOrRd(lo + (1 - lo) * t))
+        .domain(d3.extent(data, d => d.unemployment));
+    }
+
+    // The identity colour of a wilaya: identical in the map, pie, bars, scatter and dot plot.
+    function color(d) {
+      return categoryScale(categoryOf(d));
+    }
+
+    function mapFill(d) {
+      return colorMode === "rate" ? rateScale(d.unemployment) : color(d);
+    }
+
+    // =========================================================
+    // 6. CREATE THE ARCGIS MAP
+    // =========================================================
+
+    function basemapId() {
+      return screen.dark ? "dark-gray-vector" : "gray-vector";
+    }
+
+    measureScreen();
+
+    const graphicsLayer = new GraphicsLayer({ title: "Geographic units" });
+
+    const map = new EsriMap({
+      basemap: basemapId(),
+      layers: [graphicsLayer]
+    });
+
+    const view = new MapView({
+      container: "viewDiv",
+      map: map,
+      center: [3, 35.5],
+      zoom: 5,
+      popupEnabled: false,          // details are shown in the linked selection panels
+      constraints: { rotationEnabled: false }
+    });
+
+    // Keep a reference to each marker and to its TRUE position.
+    // The fisheye moves graphic.geometry but never modifies truePoint (Task 6).
+    const graphicByWilaya = new Map();
+    const truePoint = new Map();
+    const displaced = new Set();
+
+    let radius;                      // d3.scaleSqrt: area proportional to population (Task 7)
+    const PX_TO_PT = 0.75;           // ArcGIS symbol sizes are in points (1 pt = 4/3 px)
+
+    function buildRadius() {
+      radius = d3.scaleSqrt()
+        .domain([0, d3.max(data, d => d.population)])
+        .range([0, screen.rMax]);
+    }
+
+    function markerRadius(d) {
+      return Math.max(screen.rMin, radius(d.population));
+    }
+
+    function createMarkerSymbol(d) {
+      const isSelected = d.name === selectedWilaya;
+      const fill = d3.color(mapFill(d));
+      return new SimpleMarkerSymbol({
+        style: "circle",
+        color: [fill.r, fill.g, fill.b, 0.88],
+        size: 2 * markerRadius(d) * PX_TO_PT,
+        outline: {
+          color: isSelected ? cssVar("--sel") : cssVar("--marker-outline"),
+          width: isSelected ? 3 : 1
+        }
+      });
+    }
+
+    function buildMarkers() {
+      graphicsLayer.removeAll();
+      graphicByWilaya.clear();
+      truePoint.clear();
+      displaced.clear();
+
+      // Largest circles first, so small ones are drawn on top and stay clickable.
+      const ordered = data.slice().sort((a, b) => b.population - a.population);
+
+      ordered.forEach(function (d) {
+        const point = webMercatorUtils.geographicToWebMercator(new Point({
+          longitude: d.longitude,
+          latitude: d.latitude
+        }));
+
+        const marker = new Graphic({
+          geometry: point,
+          symbol: createMarkerSymbol(d),
+          attributes: { name: d.name }
+        });
+
+        graphicsLayer.add(marker);
+        graphicByWilaya.set(d.name, marker);
+        truePoint.set(d.name, point);
+      });
+    }
+
+    function refreshMarkerSymbols() {
+      data.forEach(d => {
+        const marker = graphicByWilaya.get(d.name);
+        if (marker) marker.symbol = createMarkerSymbol(d);
+      });
+    }
+
+    // Map legend: 3 reference circles for area + the colour key (Task 9).
+    function renderMapLegend() {
+      const legend = d3.select("#mapLegend");
+      legend.selectAll("*").remove();
+
+      const max = d3.max(data, d => d.population);
+      const refs = [max, max / 4, max / 16].map(v => +v.toPrecision(1));
+      const rr = refs.map(v => Math.max(screen.rMin, radius(v)));
+      const h = 2 * rr[0] + 12;
+      const w = 2 * rr[0] + 92;
+
+      legend.append("h3").text(`Circle area = ${cfg.countName}`);
+      const svg = legend.append("svg").attr("width", w).attr("height", h);
+      refs.forEach((v, i) => {
+        const cy = h - 2 - rr[i];
+        svg.append("circle")
+          .attr("cx", rr[0] + 2).attr("cy", cy).attr("r", rr[i])
+          .attr("fill", "none").attr("stroke", cssVar("--text")).attr("stroke-opacity", 0.7);
+        svg.append("line")
+          .attr("x1", rr[0] + 2).attr("x2", 2 * rr[0] + 10)
+          .attr("y1", h - 2 - 2 * rr[i]).attr("y2", h - 2 - 2 * rr[i])
+          .attr("stroke", cssVar("--muted")).attr("stroke-dasharray", "2 2");
+        svg.append("text")
+          .attr("x", 2 * rr[0] + 13).attr("y", h - 2 - 2 * rr[i] + 4)
+          .attr("fill", cssVar("--text")).attr("font-size", 11)
+          .text(`${v} M`);
+      });
+
+      if (colorMode === "rate") {
+        const [lo, hi] = rateScale.domain();
+        legend.append("h3").style("margin-top", "6px").text("Colour = unemployment (%)");
+        const gw = 160, gs = legend.append("svg").attr("width", gw + 40).attr("height", 30);
+        const id = "rateGradient";
+        const grad = gs.append("defs").append("linearGradient").attr("id", id);
+        d3.range(0, 1.01, 0.1).forEach(t => grad.append("stop")
+          .attr("offset", `${t * 100}%`).attr("stop-color", rateScale(lo + t * (hi - lo))));
+        gs.append("rect").attr("x", 1).attr("y", 2).attr("width", gw).attr("height", 10)
+          .attr("fill", `url(#${id})`);
+        gs.append("text").attr("x", 1).attr("y", 26).attr("font-size", 11)
+          .attr("fill", cssVar("--text")).text(lo.toFixed(1));
+        gs.append("text").attr("x", gw + 1).attr("y", 26).attr("font-size", 11)
+          .attr("text-anchor", "end").attr("fill", cssVar("--text")).text(hi.toFixed(1));
+      } else if (categoryOf(data[0]) !== data[0].name) {
+        legend.append("h3").style("margin-top", "6px")
+          .text(`Colour = zone (${data.length} ${cfg.units} > 10 hues)`);
+        const row = legend.append("div").attr("class", "legend-row");
+        categoryScale.domain().forEach(group => {
+          const item = row.append("span");
+          item.append("span").attr("class", "swatch").style("background", categoryScale(group));
+          item.append("span").text(group);
+        });
+      } else {
+        legend.append("p").style("margin", "6px 0 0")
+          .text(`Colour = ${cfg.unit} (same colour in every chart)`);
+      }
+    }
+
+    // =========================================================
+    // 7. RECTANGULAR FISHEYE LENS (Task 6)
+    // =========================================================
+
+    // frozen: while Shift is held the lens stops following the pointer, so a
+    // displaced marker can be reached and clicked without moving again.
+    const lens = { cx: 0, cy: 0, w: 300, h: 200, d: 3, on: !screen.touch, inside: false, frozen: false };
+
+    // Sarkar & Brown (1992): maps t in [-1, 1] to [-1, 1], magnifying near 0
+    function g(t, d) {
+      const a = Math.abs(t);
+      return Math.sign(t) * ((d + 1) * a) / (d * a + 1);
+    }
+
+    function fisheye(p) {                            // p = {x, y} in screen pixels
+      const hw = lens.w / 2, hh = lens.h / 2;
+      const tx = (p.x - lens.cx) / hw;               // normalized to [-1, 1]
+      const ty = (p.y - lens.cy) / hh;
+      if (!lens.on || Math.abs(tx) >= 1 || Math.abs(ty) >= 1) return p;
+      return { x: lens.cx + g(tx, lens.d) * hw, y: lens.cy + g(ty, lens.d) * hh };
+    }
+
+    let lensFrame = 0;
+    function requestLens() {                          // throttle with requestAnimationFrame
+      if (!lensFrame) {
+        lensFrame = requestAnimationFrame(() => {
+          lensFrame = 0;
+          applyLens();
+        });
+      }
+    }
+
+    function applyLens() {
+      const active = lens.on && lens.inside && view.ready;
+      const items = [];
+
+      data.forEach(d => {
+        const marker = graphicByWilaya.get(d.name);
+        const home = truePoint.get(d.name);
+        if (!marker || !home) return;
+
+        const p = active ? view.toScreen(home) : null;
+        const q = p ? fisheye(p) : null;
+
+        if (q && q !== p) {
+          marker.geometry = view.toMap(q);
+          displaced.add(d.name);
+          items.push({ d, p, q });
+        } else if (displaced.has(d.name)) {
+          marker.geometry = home;
+          displaced.delete(d.name);
+        }
+      });
+
+      drawLens(active, items);
+    }
+
+    function drawLens(active, items) {
+      const svg = d3.select("#lensLayer");
+
+      svg.selectAll("rect.lens-frame")
+        .data(active ? [lens] : [])
+        .join("rect")
+        .attr("class", "lens-frame")
+        .attr("x", l => l.cx - l.w / 2)
+        .attr("y", l => l.cy - l.h / 2)
+        .attr("width", l => l.w)
+        .attr("height", l => l.h)
+        .attr("rx", 4);
+
+      svg.selectAll("text.lens-caption")
+        .data(active ? [lens] : [])
+        .join("text")
+        .attr("class", "lens-caption")
+        .attr("x", l => l.cx - l.w / 2 + 6)
+        .attr("y", l => l.cy - l.h / 2 + 14)
+        .text(l => `fisheye d = ${l.d}${l.frozen ? " · frozen (Shift)" : ""}`);
+
+      // Leader line from each displaced marker to its true position (lie factor).
+      const moved = items.filter(i => Math.hypot(i.q.x - i.p.x, i.q.y - i.p.y) > 2);
+
+      svg.selectAll("line.leader")
+        .data(moved, i => i.d.name)
+        .join("line")
+        .attr("class", "leader")
+        .attr("x1", i => i.q.x).attr("y1", i => i.q.y)
+        .attr("x2", i => i.p.x).attr("y2", i => i.p.y);
+
+      svg.selectAll("circle.ghost")
+        .data(moved, i => i.d.name)
+        .join("circle")
+        .attr("class", "ghost")
+        .attr("cx", i => i.p.x).attr("cy", i => i.p.y)
+        .attr("r", 2.5);
+
+      // Details on demand: labels only for markers inside the lens.
+      svg.selectAll("text.lens-label")
+        .data(items, i => i.d.name)
+        .join("text")
+        .attr("class", "lens-label")
+        .attr("x", i => i.q.x + markerRadius(i.d) + 4)
+        .attr("y", i => i.q.y + 5)
+        .text(i => i.d.name);
+    }
+
+    view.on("pointer-move", e => {
+      if (lens.frozen && lens.inside) return;
+      lens.cx = e.x;
+      lens.cy = e.y;
+      lens.inside = true;
+      requestLens();
+    });
+
+    view.on("pointer-leave", () => {
+      if (lens.frozen) return;
+      lens.inside = false;
+      requestLens();
+    });
+
+    // Re-project the lens whenever the map pans or zooms.
+    reactiveUtils.watch(() => view.extent, requestLens);
+
+    function setLensOn(on) {
+      lens.on = on;
+      $("lensToggle").checked = on;
+      requestLens();
+    }
+
+    $("lensToggle").checked = lens.on;
+    $("lensToggle").addEventListener("change", e => setLensOn(e.target.checked));
+
+    [["lensD", "d"], ["lensW", "w"], ["lensH", "h"]].forEach(([id, prop]) => {
+      $(id).addEventListener("input", e => {
+        lens[prop] = +e.target.value;
+        $(id + "Out").textContent = e.target.value;
+        requestLens();
+      });
+    });
+
+    // =========================================================
+    // 8. ADAPTIVE ZOOM (Task 8)
+    // =========================================================
+
+    const Z_MAX = 10;
+    const zoomLimits = { min: 0, max: Z_MAX };
+
+    function dataExtent() {
+      return new Extent({
+        xmin: d3.min(data, d => d.longitude),
+        ymin: d3.min(data, d => d.latitude),
+        xmax: d3.max(data, d => d.longitude),
+        ymax: d3.max(data, d => d.latitude),
+        spatialReference: { wkid: 4326 }
+      }).expand(1.3);                                // 30% margin
+    }
+
+    function clampZoom(z) {
+      return Math.max(zoomLimits.min, Math.min(zoomLimits.max, z));
+    }
+
+    async function applyZoomLimits() {
+      await view.when();
+      // Release the previous limits so the fit is computed for THIS screen and dataset.
+      view.constraints = { minZoom: -1, maxZoom: -1, rotationEnabled: false };
+      await view.goTo(dataExtent(), { animate: false });
+
+      const zFit = view.zoom;                        // zoom that fits this screen
+      zoomLimits.min = Math.max(0, Math.floor(zFit) - 1);
+      zoomLimits.max = Z_MAX;
+
+      view.constraints = {
+        minZoom: zoomLimits.min,
+        maxZoom: zoomLimits.max,
+        rotationEnabled: false,
+        // Bonus: the centre of the view cannot leave the country.
+        geometry: webMercatorUtils.geographicToWebMercator(new Extent({
+          ...cfg.bounds,
+          spatialReference: { wkid: 4326 }
+        }))
+      };
+    }
+
+    function zoomToWilayaAdaptive(d) {
+      const target = truePoint.get(d.name);
+      const p = view.toScreen(target);
+
+      const visible = p && p.x > 0.2 * view.width && p.x < 0.8 * view.width &&
+                           p.y > 0.2 * view.height && p.y < 0.8 * view.height;
+
+      // Constant-duration animated transition (Heer and Robertson, 2007).
+      const opts = screen.reduced
+        ? { animate: false }
+        : { duration: 600, easing: "ease-in-out" };
+
+      const goal = visible
+        ? { target }                                          // pan only
+        : { target, zoom: clampZoom(Math.round(view.zoom) + 1) }; // at most one level in
+
+      view.goTo(goal, opts).catch(err => {
+        if (err.name !== "AbortError") console.warn(err);
+      });
+    }
+
+    window.addEventListener("resize", debounce(applyZoomLimits, 250));
+
+    // =========================================================
+    // 9. D3 BAR CHART (Task 4)
+    // =========================================================
+
+    function chartSvg(el, mode) {
+      const svg = d3.select(el).selectAll("svg").data([null]).join("svg");
+      if (svg.attr("data-mode") !== mode) {
+        svg.selectAll("*").remove();
+        svg.attr("data-mode", mode);
+      }
+      return svg;
+    }
+
+    function chartWidth(el) {
+      return Math.max(240, el.clientWidth - 16);
+    }
+
+    function ticksFor(length) {                      // number of ticks scales with width
+      return Math.max(2, Math.floor(length / 80));
+    }
+
+    function getMetricValue(d) {
+      return d[currentMetric];
+    }
+
+    function renderBar() {
+      const el = $("barChart");
+      // Horizontal bars keep names horizontal on small screens or with many units.
+      const horizontal = screen.tier === "compact" || data.length > 12;
+      const svg = chartSvg(el, horizontal ? "h" : "v");
+      const W = chartWidth(el);
+      const tick = screen.tickPx;
+      const tr = d3.transition().duration(screen.duration);
+      const longest = d3.max(data, d => textWidth(d.name, tick));
+      const max = d3.max(data, getMetricValue);
+
+      $("barTitle").textContent =
+        `${currentMetric === "population" ? cfg.countLabel.replace(/ \(.*\)/, "") : "Unemployment"} by ${cfg.unit}`;
+
+      let m, iw, ih, x, y;
+
+      if (horizontal) {
+        const band = Math.max(screen.target, screen.labelPx * 1.9);
+        m = { top: 6, right: 58, bottom: tick + screen.labelPx + 22, left: longest + 14 };
+        iw = W - m.left - m.right;
+        ih = band * data.length;
+        y = d3.scaleBand().domain(data.map(d => d.name)).range([0, ih]).padding(0.18);
+        x = d3.scaleLinear().domain([0, max * 1.04]).nice().range([0, iw]);
+      } else {
+        m = { top: 22, right: 12, bottom: 0, left: tick * 3 + screen.labelPx + 16 };
+        iw = W - m.left - m.right;
+        x = d3.scaleBand().domain(data.map(d => d.name)).range([0, iw]).padding(0.22);
+        const rotate = longest > x.step() - 4;
+        m.bottom = (rotate ? longest * Math.sin(Math.PI * 40 / 180) + tick : tick) + screen.labelPx + 26;
+        ih = 260;
+        y = d3.scaleLinear().domain([0, max * 1.1]).nice().range([ih, 0]);
+        svg.attr("data-rotate", rotate ? "1" : "0");
+      }
+
+      const H = m.top + ih + m.bottom;
+      svg.attr("width", W).attr("height", H)
+        .attr("role", "img")
+        .attr("aria-label", `Bar chart of ${metricLabel()} by ${cfg.unit}`);
+
+      const plot = layer(svg, "g", "plot").attr("transform", `translate(${m.left},${m.top})`);
+      const grid = layer(plot, "g", "grid");
+      const xAxis = layer(plot, "g", "xaxis").attr("transform", `translate(0,${ih})`);
+      const yAxis = layer(plot, "g", "yaxis");
+      const marks = layer(plot, "g", "marks");
+      const values = layer(plot, "g", "values");
+      const xLabel = layer(plot, "text", "axis-label xlabel");
+      const yLabel = layer(plot, "text", "axis-label ylabel");
+
+      if (horizontal) {
+        grid.transition(tr).call(d3.axisBottom(x).ticks(ticksFor(iw)).tickSize(ih).tickFormat(""));
+        xAxis.transition(tr).call(d3.axisBottom(x).ticks(ticksFor(iw)));
+        yAxis.call(d3.axisLeft(y).tickSizeOuter(0));
+        xLabel.attr("x", iw / 2).attr("y", ih + tick + screen.labelPx + 16)
+          .attr("text-anchor", "middle").text(metricLabel());
+        yLabel.text("");
+      } else {
+        grid.transition(tr).call(d3.axisLeft(y).ticks(Math.max(3, Math.floor(ih / 50))).tickSize(-iw).tickFormat(""));
+        xAxis.call(d3.axisBottom(x).tickSizeOuter(0));
+        const rotate = svg.attr("data-rotate") === "1";
+        xAxis.selectAll("text")
+          .attr("transform", rotate ? "rotate(-40)" : null)
+          .style("text-anchor", rotate ? "end" : "middle")
+          .attr("dx", rotate ? "-0.6em" : null)
+          .attr("dy", rotate ? "0.2em" : "0.71em");
+        yAxis.transition(tr).call(d3.axisLeft(y).ticks(Math.max(3, Math.floor(ih / 50))));
+        xLabel.attr("x", iw / 2).attr("y", ih + m.bottom - 6)
+          .attr("text-anchor", "middle").text(cfg.unit[0].toUpperCase() + cfg.unit.slice(1));
+        yLabel.attr("transform", "rotate(-90)")
+          .attr("x", -ih / 2).attr("y", -m.left + screen.labelPx)
+          .attr("text-anchor", "middle").text(metricLabel());
+      }
+
+      const bars = marks.selectAll("rect.bar")
+        .data(data, d => d.name)
+        .join(enter => enter.append("rect")
+          .attr("class", "bar mark")
+          .attr("rx", 3)
+          .call(sel => horizontal
+            ? sel.attr("x", 0).attr("width", 0)
+            : sel.attr("y", ih).attr("height", 0)))
+        .attr("fill", d => color(d))
+        .on("click", (event, d) => selectWilaya(d.name, "bar"));
+
+      bars.selectAll("title").data(d => [d]).join("title").text(tooltip);
+
+      if (horizontal) {
+        bars.attr("y", d => y(d.name)).attr("height", y.bandwidth())
+          .transition(tr)
+          .attr("x", 0).attr("width", d => x(getMetricValue(d)));
+      } else {
+        bars.attr("x", d => x(d.name)).attr("width", x.bandwidth())
+          .transition(tr)
+          .attr("y", d => y(getMetricValue(d))).attr("height", d => ih - y(getMetricValue(d)));
+      }
+
+      // Direct value labels at the end of each bar.
+      values.selectAll("text")
+        .data(data, d => d.name)
+        .join("text")
+        .attr("class", "value-label")
+        .attr("text-anchor", horizontal ? "start" : "middle")
+        .text(d => currentMetric === "population" ? getMetricValue(d).toFixed(2) : getMetricValue(d).toFixed(1))
+        .transition(tr)
+        .attr("x", d => horizontal ? x(getMetricValue(d)) + 4 : x(d.name) + x.bandwidth() / 2)
+        .attr("y", d => horizontal ? y(d.name) + y.bandwidth() / 2 + 4 : y(getMetricValue(d)) - 5);
+    }
+
+    // =========================================================
+    // 10. D3 PIE CHART (Task 3, limited to 7 slices for Task 9)
+    // =========================================================
+
+    const pieState = { arc: null };
+
+    function pieData() {
+      const sorted = data.slice().sort((a, b) => b.population - a.population);
+      if (sorted.length <= 7) return sorted;
+      const rest = sorted.slice(6);
+      return [
+        ...sorted.slice(0, 6),
+        { name: OTHER, population: d3.sum(rest, d => d.population), members: rest.map(d => d.name), isOther: true }
+      ];
+    }
+
+    function sliceFill(d) {
+      return d.isOther ? cssVar("--other") : color(d);
+    }
+
+    function renderPie() {
+      if (screen.tier === "compact") return;          // replaced by the bar chart
+
+      const el = $("pieChart");
+      const panelWidth = $("pieChart").parentElement.clientWidth;
+      const R = Math.max(80, Math.min(130, (panelWidth - 40) / 4));
+      const W = 2 * R + 20, H = 2 * R + 20;
+      const slices = pieData();
+      const total = d3.sum(slices, d => d.population);
+
+      $("pieTitle").textContent = `Share of total ${cfg.countName}`;
+
+      const svg = chartSvg(el, "pie")
+        .attr("width", W).attr("height", H)
+        .attr("role", "img")
+        .attr("aria-label", `Pie chart of ${cfg.countName} by ${cfg.unit}`);
+      const plot = layer(svg, "g", "plot").attr("transform", `translate(${W / 2},${H / 2})`);
+
+      const pie = d3.pie()
+        .value(d => d.population)
+        .sort(null);                                 // keep the descending order, "Other" last
+
+      const arc = d3.arc()
+        .innerRadius(0)
+        .outerRadius(R);
+      const labelArc = d3.arc().innerRadius(R * 0.64).outerRadius(R * 0.64);
+      pieState.arc = arc;
+
+      const arcs = pie(slices);
+
+      const paths = layer(plot, "g", "slices").selectAll("path.slice")
+        .data(arcs, d => d.data.name)
+        .join("path")
+        .attr("class", d => d.data.isOther ? "slice other" : "slice mark")
+        .attr("d", arc)
+        .attr("fill", d => sliceFill(d.data))
+        .on("click", (event, d) => {
+          if (!d.data.isOther) selectWilaya(d.data.name, "pie");
+        });
+
+      paths.selectAll("title").data(d => [d]).join("title").text(d => d.data.isOther
+        ? `Other (${d.data.members.length}): ${d.data.members.join(", ")}\n${fmtCount(d.data.population)}`
+        : tooltip(d.data));
+
+      layer(plot, "g", "slice-labels").selectAll("text")
+        .data(arcs.filter(d => d.endAngle - d.startAngle > 0.32), d => d.data.name)
+        .join("text")
+        .attr("class", "slice-label")
+        .attr("transform", d => `translate(${labelArc.centroid(d)})`)
+        .attr("text-anchor", "middle")
+        .attr("dy", "0.35em")
+        .text(d => d3.format(".0%")(d.data.population / total));
+
+      // Legend with direct names (hue alone is not enough to identify a slice).
+      const items = d3.select("#pieLegend").selectAll("li")
+        .data(slices, d => d.name)
+        .join(enter => {
+          const li = enter.append("li");
+          li.append("span").attr("class", "swatch");
+          li.append("span").attr("class", "name");
+          li.append("span").attr("class", "pct");
+          return li;
+        })
+        .on("click", (event, d) => {
+          if (!d.isOther) selectWilaya(d.name, "pie");
+        });
+      items.select(".swatch").style("background", sliceFill);
+      items.select(".name").text(d => d.isOther ? `Other (${d.members.length})` : d.name);
+      items.select(".pct").text(d => d3.format(".1%")(d.population / total));
+    }
+
+    // =========================================================
+    // 11. D3 SCATTER PLOT (Task 9, required)
+    // =========================================================
+
+    const scatterState = {};
+
+    function renderScatter() {
+      const el = $("scatterChart");
+      const W = chartWidth(el);
+      const H = Math.round(Math.max(280, Math.min(430, W * 0.62)));
+      const tick = screen.tickPx, fs = screen.labelPx;
+      const m = { top: 14, right: 24, bottom: tick + fs + 24, left: tick * 3 + fs + 14 };
+      const iw = W - m.left - m.right, ih = H - m.top - m.bottom;
+      const tr = d3.transition().duration(screen.duration);
+
+      // Log scale on x when the range exceeds one order of magnitude.
+      const [pmin, pmax] = d3.extent(data, d => d.population);
+      const useLog = pmax / pmin > 10;
+      const x = useLog
+        ? d3.scaleLog().domain([pmin / 1.4, pmax * 1.4])
+        : d3.scaleLinear().domain([pmin - 0.08 * (pmax - pmin), pmax + 0.08 * (pmax - pmin)]).nice();
+      x.range([0, iw]);
+
+      const [umin, umax] = d3.extent(data, d => d.unemployment);
+      const y = d3.scaleLinear()
+        .domain([umin - 0.08 * (umax - umin), umax + 0.08 * (umax - umin)]).nice()
+        .range([ih, 0]);
+
+      Object.assign(scatterState, { x, y, iw, ih });
+
+      const svg = chartSvg(el, useLog ? "log" : "lin")
+        .attr("width", W).attr("height", H)
+        .attr("role", "img")
+        .attr("aria-label", `Scatter plot of ${cfg.countName} against unemployment`);
+      const plot = layer(svg, "g", "plot").attr("transform", `translate(${m.left},${m.top})`);
+      const grid = layer(plot, "g", "grid");
+      const xAxis = layer(plot, "g", "xaxis").attr("transform", `translate(0,${ih})`);
+      const yAxis = layer(plot, "g", "yaxis");
+      const medians = layer(plot, "g", "medians");
+      const points = layer(plot, "g", "points");
+      layer(plot, "g", "labels");
+
+      const xTicks = ticksFor(iw), yTicks = Math.max(3, Math.floor(ih / 50));
+      grid.selectAll("*").remove();
+      grid.append("g").call(d3.axisLeft(y).ticks(yTicks).tickSize(-iw).tickFormat(""));
+      xAxis.transition(tr).call(useLog
+        ? d3.axisBottom(x).ticks(xTicks, "~g")
+        : d3.axisBottom(x).ticks(xTicks));
+      yAxis.transition(tr).call(d3.axisLeft(y).ticks(yTicks));
+
+      layer(plot, "text", "axis-label xlabel")
+        .attr("x", iw / 2).attr("y", ih + tick + fs + 16).attr("text-anchor", "middle")
+        .text(`${cfg.countLabel}${useLog ? ", log scale" : ""}`);
+      layer(plot, "text", "axis-label ylabel")
+        .attr("transform", "rotate(-90)").attr("x", -ih / 2).attr("y", -m.left + fs)
+        .attr("text-anchor", "middle").text("Unemployment (%)");
+
+      // Median lines -> four quadrants.
+      const mx = d3.median(data, d => d.population);
+      const my = d3.median(data, d => d.unemployment);
+      medians.selectAll("*").remove();
+      medians.append("line").attr("class", "median-line")
+        .attr("x1", x(mx)).attr("x2", x(mx)).attr("y1", 0).attr("y2", ih);
+      medians.append("line").attr("class", "median-line")
+        .attr("x1", 0).attr("x2", iw).attr("y1", y(my)).attr("y2", y(my));
+      medians.append("text").attr("class", "note")
+        .attr("x", x(mx) + 4).attr("y", 12).text(`median ${mx.toFixed(2)} M`);
+      medians.append("text").attr("class", "note")
+        .attr("x", iw - 2).attr("y", y(my) - 5).attr("text-anchor", "end").text(`median ${my.toFixed(1)} %`);
+
+      const pointR = Math.max(6, screen.rMin);
+      const groups = points.selectAll("g.point")
+        .data(data, d => d.name)
+        .join(enter => {
+          const gp = enter.append("g").attr("class", "point")
+            .attr("transform", d => `translate(${x(d.population)},${y(d.unemployment)})`);
+          gp.append("circle").attr("class", "hit");
+          gp.append("circle").attr("class", "dot mark");
+          gp.append("title");
+          return gp;
+        })
+        .on("click", (event, d) => selectWilaya(d.name, "scatter"));
+
+      groups.transition(tr).attr("transform", d => `translate(${x(d.population)},${y(d.unemployment)})`);
+      groups.select(".hit").attr("r", screen.target / 2);
+      groups.select(".dot").attr("r", pointR).attr("fill", d => color(d));
+      groups.select("title").text(tooltip);
+    }
+
+    // Labels only for the selected point and the extremes.
+    function updateScatterLabels() {
+      const { x, y, iw } = scatterState;
+      if (!x) return;
+
+      const extremes = new Set([
+        d3.greatest(data, d => d.population),
+        d3.least(data, d => d.population),
+        d3.greatest(data, d => d.unemployment),
+        d3.least(data, d => d.unemployment)
+      ].map(d => d.name));
+      if (selectedWilaya) extremes.add(selectedWilaya);
+
+      const off = Math.max(6, screen.rMin) + 4;
+      d3.select("#scatterChart .labels").selectAll("text")
+        .data(data.filter(d => extremes.has(d.name)), d => d.name)
+        .join("text")
+        .attr("class", "point-label")
+        .attr("x", d => x(d.population) > iw - 110 ? x(d.population) - off : x(d.population) + off)
+        .attr("y", d => y(d.unemployment) + 4)
+        .attr("text-anchor", d => x(d.population) > iw - 110 ? "end" : "start")
+        .text(d => d.name);
+    }
+
+    // =========================================================
+    // 12. CLEVELAND DOT PLOT, SORTED (Task 9, required with the pie)
+    // =========================================================
+
+    function renderDot() {
+      const el = $("dotChart");
+      const W = chartWidth(el);
+      const tick = screen.tickPx, fs = screen.labelPx;
+      const tr = d3.transition().duration(screen.duration);
+      const sorted = data.slice().sort((a, b) => d3.descending(getMetricValue(a), getMetricValue(b)));
+      const row = Math.max(screen.target, fs * 1.7);
+      const longest = d3.max(data, d => textWidth(d.name, tick));
+      const m = { top: 6, right: 58, bottom: tick + fs + 22, left: longest + 14 };
+      const iw = W - m.left - m.right, ih = row * sorted.length;
+      const H = m.top + ih + m.bottom;
+
+      $("dotTitle").textContent = `Ranking by ${currentMetric === "population" ? cfg.countName : "unemployment"}`;
+
+      // Position only (no length), so the scale does not need to start at zero.
+      const [lo, hi] = d3.extent(data, getMetricValue);
+      const pad = (hi - lo) * 0.06;
+      const x = d3.scaleLinear().domain([Math.max(0, lo - pad), hi + pad]).nice().range([0, iw]);
+      const y = d3.scaleBand().domain(sorted.map(d => d.name)).range([0, ih]);
+
+      const svg = chartSvg(el, "dot")
+        .attr("width", W).attr("height", H)
+        .attr("role", "img")
+        .attr("aria-label", `Dot plot ranking ${cfg.units} by ${metricLabel()}`);
+      const plot = layer(svg, "g", "plot").attr("transform", `translate(${m.left},${m.top})`);
+      const grid = layer(plot, "g", "grid");
+      const xAxis = layer(plot, "g", "xaxis").attr("transform", `translate(0,${ih})`);
+      const yAxis = layer(plot, "g", "yaxis");
+      const rows = layer(plot, "g", "rows");
+
+      grid.transition(tr).call(d3.axisBottom(x).ticks(ticksFor(iw)).tickSize(ih).tickFormat(""));
+      xAxis.transition(tr).call(d3.axisBottom(x).ticks(ticksFor(iw)));
+      yAxis.transition(tr).call(d3.axisLeft(y).tickSize(0).tickPadding(8));
+      yAxis.select(".domain").remove();
+
+      layer(plot, "text", "axis-label xlabel")
+        .attr("x", iw / 2).attr("y", ih + tick + fs + 16).attr("text-anchor", "middle")
+        .text(metricLabel());
+
+      const r = Math.max(6, fs * 0.42);
+      const groups = rows.selectAll("g.row")
+        .data(sorted, d => d.name)
+        .join(enter => {
+          const gr = enter.append("g").attr("class", "row")
+            .attr("transform", d => `translate(0,${y(d.name) + y.bandwidth() / 2})`);
+          gr.append("rect").attr("class", "hit");
+          gr.append("line").attr("class", "guide");
+          gr.append("circle").attr("class", "dot");
+          gr.append("text").attr("class", "value-label");
+          gr.append("title");
+          return gr;
+        })
+        .on("click", (event, d) => selectWilaya(d.name, "dot"));
+
+      // Re-sorting is animated (disabled when reduced motion is requested).
+      groups.transition(tr).attr("transform", d => `translate(0,${y(d.name) + y.bandwidth() / 2})`);
+      groups.select(".hit").attr("x", -m.left).attr("y", -row / 2).attr("width", W).attr("height", row);
+      groups.select(".guide").attr("x1", 0).attr("x2", iw);
+      groups.select(".dot").attr("r", r).attr("fill", d => color(d))
+        .transition(tr).attr("cx", d => x(getMetricValue(d)));
+      groups.select(".value-label").attr("x", iw + 8).attr("y", 4).text(d => fmtMetric(getMetricValue(d)));
+      groups.select("title").text(tooltip);
+    }
+
+    // =========================================================
+    // 13. SYNCHRONIZE THE VIEWS (Task 5)
+    // =========================================================
+
+    function selectWilaya(wilayaName, source) {
+      // Clicking the selected item again clears the selection.
+      selectedWilaya = wilayaName === selectedWilaya ? null : wilayaName;
+      updateSelection();
+
+      // When a wilaya is selected in a chart, the map moves to it.
+      if (selectedWilaya && source !== "map") {
+        zoomToWilayaAdaptive(byName.get(selectedWilaya));
+      }
+    }
+
+    function updateSelection() {
+      const isSel = d => d.name === selectedWilaya;
+      const d = selectedWilaya ? byName.get(selectedWilaya) : null;
+
+      // A: highlight the selected ArcGIS marker (thicker contrasting outline).
+      refreshMarkerSymbols();
+
+      // B: highlight the selected pie slice (pulled out + outline), or "Other" if it contains it.
+      d3.selectAll("#pieChart path.slice")
+        .classed("selected", a => isSel(a.data))
+        .classed("contains-selected", a => !!(a.data.isOther && a.data.members.includes(selectedWilaya)))
+        .attr("transform", a => {
+          if (!isSel(a.data)) return null;
+          const mid = (a.startAngle + a.endAngle) / 2;
+          return `translate(${Math.sin(mid) * 9},${-Math.cos(mid) * 9})`;
+        });
+      d3.selectAll("#pieLegend li").classed("selected", isSel);
+
+      // C: highlight the selected bar, scatter point and dot-plot row.
+      d3.selectAll("#barChart rect.bar").classed("selected", isSel);
+      d3.selectAll("#scatterChart g.point").classed("selected", isSel)
+        .select(".dot").classed("selected", isSel);
+      d3.selectAll("#scatterChart g.point.selected").raise();
+      d3.selectAll("#dotChart g.row").classed("selected", isSel)
+        .select(".dot").classed("selected", isSel);
+      d3.selectAll(".chart").classed("has-selection", !!d);
+      updateScatterLabels();
+
+      // D: update the selection message in all views.
+      const rankOf = (field) => 1 + data.filter(o => o[field] > d[field]).length;
+      const message = d
+        ? `Selected ${cfg.unit}: ${d.name} · ${cfg.countShort} ${fmtCount(d.population)} ` +
+          `(rank ${rankOf("population")}/${data.length}) · unemployment ${fmtRate(d.unemployment)} ` +
+          `(rank ${rankOf("unemployment")}/${data.length})` + (d.group ? ` · zone ${d.group}` : "")
+        : `Selected ${cfg.unit}: none. Click a marker, bar, slice, point or row.`;
+
+      document.querySelectorAll(".selection-info").forEach(p => { p.textContent = message; });
+
+      const inOther = d && !pieData().some(s => s.name === d.name);
+      if (inOther) {
+        document.querySelector(".panel-pie .selection-info").textContent =
+          `${message}. It is part of the “Other” slice (dashed outline).`;
+      }
+    }
+
+    // Clicking a map marker (also a displaced one inside the lens) highlights it everywhere.
+    view.on("click", async function (event) {
+      const hit = await view.hitTest(event, { include: [graphicsLayer] });
+
+      const result = hit.results.find(function (item) {
+        return item.graphic && item.graphic.layer === graphicsLayer;
+      });
+
+      if (result) {
+        selectWilaya(result.graphic.attributes.name, "map");
+      }
+    });
+
+    // =========================================================
+    // 14. RENDERING, DATASET SWITCH AND ADAPTATION
+    // =========================================================
+
+    function renderAll() {
+      buildColors();
+      buildRadius();
+      refreshMarkerSymbols();
+      renderMapLegend();
+      renderBar();
+      renderPie();
+      renderScatter();
+      renderDot();
+      updateSelection();
+      requestLens();
+    }
+
+    function loadDataset(id) {
+      cfg = DATASETS[id];
+      data = cfg.records.map(r => ({
+        name: r[cfg.key],
+        longitude: r.longitude,
+        latitude: r.latitude,
+        population: r[cfg.countField],
+        unemployment: r.unemployment,
+        group: cfg.groupField ? r[cfg.groupField] : null
+      }));
+      byName = new Map(data.map(d => [d.name, d]));
+      selectedWilaya = null;
+
+      $("pageTitle").textContent = cfg.title;
+      $("pageSubtitle").textContent = cfg.subtitle;
+      $("countOption").textContent = cfg.countLabel;
+      $("footerSource").textContent = cfg.source;
+      document.querySelectorAll(".unit-word").forEach(s => { s.textContent = cfg.unit; });
+      document.querySelectorAll(".count-word").forEach(s => { s.textContent = cfg.countName; });
+      document.title = `${cfg.title} | ArcGIS + D3.js`;
+
+      buildColors();
+      buildRadius();
+      buildMarkers();
+      renderAll();
+      applyZoomLimits().catch(err => console.warn(err));
+    }
+
+    metricSelect.addEventListener("change", function (event) {
+      currentMetric = event.target.value;
+      renderBar();
+      renderDot();
+      updateSelection();
+    });
+
+    datasetSelect.addEventListener("change", function (event) {
+      const url = new URL(location.href);
+      url.searchParams.set("data", event.target.value);
+      history.replaceState(null, "", url);
+      loadDataset(event.target.value);
+    });
+
+    document.querySelectorAll("input[name=colorMode]").forEach(input => {
+      input.addEventListener("change", e => {
+        colorMode = e.target.value;
+        refreshMarkerSymbols();
+        renderMapLegend();
+      });
+    });
+
+    // Keyboard: F toggles the lens, Esc clears the selection.
+    document.addEventListener("keydown", e => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.target.matches?.("input[type=text], textarea, select")) return;
+      if (e.key === "f" || e.key === "F") setLensOn(!lens.on);
+      if (e.key === "Escape" && selectedWilaya) selectWilaya(selectedWilaya, "key");
+      if (e.key === "Shift") {
+        lens.frozen = true;
+        requestLens();
+      }
+    });
+
+    document.addEventListener("keyup", e => {
+      if (e.key === "Shift") {
+        lens.frozen = false;
+        requestLens();
+      }
+    });
+
+    window.addEventListener("blur", () => { lens.frozen = false; });
+
+    // Redraw on resize (debounced), only when the available width changes.
+    let lastWidth = 0;
+    new ResizeObserver(debounce(entries => {
+      const w = Math.round(document.querySelector(".dashboard").clientWidth);
+      if (w === lastWidth) return;
+      lastWidth = w;
+      measureScreen();
+      renderAll();
+    }, 150)).observe(document.querySelector(".dashboard"));
+
+    // Preferences can change while the page is open.
+    function applyTheme() {
+      map.basemap = basemapId();
+      $("esriTheme").href =
+        `https://js.arcgis.com/5.2/@arcgis/core/assets/esri/themes/${screen.dark ? "dark" : "light"}/main.css`;
+    }
+
+    function onPreferenceChange() {
+      measureScreen();
+      applyTheme();
+      renderAll();
+    }
+    Object.values(media).forEach(mq => mq.addEventListener("change", onPreferenceChange));
+
+    // =========================================================
+    // 15. INITIALIZE THE APPLICATION
+    // =========================================================
+
+    const initial = new URLSearchParams(location.search).get("data");
+    datasetSelect.value = DATASETS[initial] ? initial : "algeria";
+    applyTheme();
+    loadDataset(datasetSelect.value);
+
+    view.when(function () {
+      console.log("ArcGIS map is ready.");
+      console.log(`Number of ${cfg.units} loaded:`, data.length);
+    });
+  </script>
+</body>
+</html>
